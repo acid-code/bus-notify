@@ -11,7 +11,6 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   SafeAreaView,
-  Platform,
 } from 'react-native';
 import * as Location from 'expo-location';
 import { Image } from 'expo-image';
@@ -22,13 +21,12 @@ import {
   type BusStop,
 } from '../services/transitApi';
 
-// --- OSM Tile Helpers ---
+// --- Tile Helpers ---
 
 const TILE_SIZE = 256;
+const ZOOM = 14;
 
-function latLngToTileXY(
-  lat: number, lng: number, zoom: number
-): { x: number; y: number } {
+function latLngToTileXYAtZoom(lat: number, lng: number, zoom: number): { x: number; y: number } {
   const n = Math.pow(2, zoom);
   const x = Math.floor(((lng + 180) / 360) * n);
   const latRad = (lat * Math.PI) / 180;
@@ -45,15 +43,6 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#e8e8e8',
   },
-  header: {
-    position: 'absolute',
-    top: Platform.OS === 'ios' ? 50 : 10,
-    left: 0,
-    right: 0,
-    zIndex: 10,
-    alignItems: 'center',
-    paddingHorizontal: 16,
-  },
   headerTitle: {
     fontSize: 20,
     fontWeight: 'bold',
@@ -65,13 +54,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderRadius: 12,
-  },
-  searchContainer: {
-    position: 'absolute',
-    top: Platform.OS === 'ios' ? 100 : 60,
-    left: 16,
-    right: 16,
-    zIndex: 10,
   },
   searchBar: {
     backgroundColor: '#fff',
@@ -95,7 +77,6 @@ const styles = StyleSheet.create({
     left: 0,
   },
   marker: {
-    position: 'absolute',
     alignItems: 'center',
     zIndex: 5,
   },
@@ -135,7 +116,6 @@ const styles = StyleSheet.create({
     elevation: 2,
   },
   userDot: {
-    position: 'absolute',
     width: 16,
     height: 16,
     borderRadius: 8,
@@ -167,7 +147,7 @@ const styles = StyleSheet.create({
   },
   searchResults: {
     position: 'absolute',
-    top: Platform.OS === 'ios' ? 155 : 115,
+    top: 115,
     left: 16,
     right: 16,
     maxHeight: 200,
@@ -194,13 +174,8 @@ const styles = StyleSheet.create({
 
 // --- Component ---
 
-interface MapPickerScreenProps {
-  onPickStop?: (stop: BusStop) => void;
-}
-
-export default function MapPickerScreen({ onPickStop }: MapPickerScreenProps) {
+export default function MapPickerScreen() {
   const navigation = useNavigation<any>();
-  const ZOOM = 14; // ~500m per tile, good neighborhood view
 
   const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
   const [nearbyStops, setNearbyStops] = useState<BusStop[]>([]);
@@ -215,9 +190,42 @@ export default function MapPickerScreen({ onPickStop }: MapPickerScreenProps) {
   const [searchResults, setSearchResults] = useState<BusStop[]>([]);
   const [showSearchResults, setShowSearchResults] = useState(false);
 
-  // Touch tracking for panning
-  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
-  const panStartRef = useRef<{ x: number; y: number } | null>(null);
+  // Touch tracking for panning — direct state approach (no PanResponder to avoid hooks issues)
+  const [touchStart, setTouchStart] = useState<{ x: number; y: number } | null>(null);
+  const panOffsetStartRef = useRef({ x: 0, y: 0 });
+  const isPanningRef = useRef(false);
+
+  const handleMapTouchStart = useCallback((e: any) => {
+    const { locationX, locationY } = e.nativeEvent;
+    setTouchStart({ x: locationX, y: locationY });
+    panOffsetStartRef.current = { ...panOffset };
+    isPanningRef.current = false;
+  }, [panOffset]);
+
+  const handleMapTouchMove = useCallback((e: any) => {
+    if (!touchStart) return;
+    const { locationX, locationY } = e.nativeEvent;
+    const dx = locationX - touchStart.x;
+    const dy = locationY - touchStart.y;
+
+    // Only start panning after moving 5px (prevents tap→pan conflicts)
+    if (!isPanningRef.current && (Math.abs(dx) > 5 || Math.abs(dy) > 5)) {
+      isPanningRef.current = true;
+    }
+
+    if (!isPanningRef.current) return;
+
+    const maxPan = 100;
+    setPanOffset({
+      x: Math.max(-maxPan, Math.min(maxPan, panOffsetStartRef.current.x + dx)),
+      y: Math.max(-maxPan, Math.min(maxPan, panOffsetStartRef.current.y + dy)),
+    });
+  }, [touchStart]);
+
+  const handleMapTouchEnd = useCallback(() => {
+    setTouchStart(null);
+    isPanningRef.current = false;
+  }, []);
 
   // Fetch location and nearby stops
   useEffect(() => {
@@ -251,26 +259,23 @@ export default function MapPickerScreen({ onPickStop }: MapPickerScreenProps) {
     return () => { cancelled = true; };
   }, []);
 
-  // Debounced search using ref-based pattern (avoids setState-in-effect lint rule)
+  // Debounced search
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const performSearch = useCallback(
-    async (query: string) => {
-      if (query.length < 2) {
-        setSearchResults([]);
-        setShowSearchResults(false);
-        return;
-      }
-      try {
-        const results = await searchBusStops(query);
-        setSearchResults(results);
-        setShowSearchResults(results.length > 0);
-      } catch {
-        // ignore
-      }
-    },
-    []
-  );
+  const performSearch = useCallback(async (query: string) => {
+    if (query.length < 2) {
+      setSearchResults([]);
+      setShowSearchResults(false);
+      return;
+    }
+    try {
+      const results = await searchBusStops(query);
+      setSearchResults(results);
+      setShowSearchResults(results.length > 0);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   useEffect(() => {
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
@@ -282,46 +287,44 @@ export default function MapPickerScreen({ onPickStop }: MapPickerScreenProps) {
 
   const handleStopTap = useCallback(
     (stop: BusStop) => {
-      if (onPickStop) {
-        onPickStop(stop);
-      } else {
-        // Return selected stop to previous screen via params
-        navigation.goBack({ stop });
-      }
+      // Return selected stop to previous screen via params
+      navigation.goBack({ stop });
     },
-    [navigation, onPickStop]
+    [navigation]
   );
 
-  // Handle touch for panning — use onResponderGrant to capture start position
-  const handleTouchMove = useCallback((e: any) => {
-    if (!touchStartRef.current || !panStartRef.current) return;
-    const { locationX, locationY } = e.nativeEvent;
-    const dx = locationX - touchStartRef.current.x;
-    const dy = locationY - touchStartRef.current.y;
+  // Handle search result tap — center map on stop then auto-select
+  const handleSearchResultTap = useCallback(
+    async (stop: BusStop) => {
+      setShowSearchResults(false);
+      setSearchQuery('');
 
-    // Limit pan to prevent going too far off-center
-    const maxPan = 100;
-    setPanOffset({
-      x: Math.max(-maxPan, Math.min(maxPan, panStartRef.current.x + dx)),
-      y: Math.max(-maxPan, Math.min(maxPan, panStartRef.current.y + dy)),
-    });
-  }, []);
+      if (!userLocation) return;
 
-  const handleTouchEnd = useCallback(() => {
-    touchStartRef.current = null;
-    panStartRef.current = null;
-  }, []);
+      // Calculate offset needed to center the stop on screen
+      const centerTileXY = latLngToTileXYAtZoom(userLocation.lat, userLocation.lng, ZOOM);
+      const stopTileXY = latLngToTileXYAtZoom(stop.lat, stop.lng, ZOOM);
 
-  // Calculate tile positions
+      setPanOffset({
+        x: -(stopTileXY.x - centerTileXY.x) * TILE_SIZE + 256,
+        y: -(stopTileXY.y - centerTileXY.y) * TILE_SIZE + 350,
+      });
+
+      // Auto-select after a short delay
+      setTimeout(() => handleStopTap(stop), 500);
+    },
+    [userLocation, handleStopTap]
+  );
+
+  // Calculate tile positions — use standard OSM tiles (no API key needed)
   const renderTiles = () => {
     if (!userLocation) return null;
     const tiles: React.ReactElement[] = [];
     const { lat, lng } = userLocation;
 
-    // Center of screen in tile coordinates
-    const centerTileXY = latLngToTileXY(lat, lng, ZOOM);
+    const centerTileXY = latLngToTileXYAtZoom(lat, lng, ZOOM);
 
-    // Visible tile range (~400x700px at zoom 14, ~500m per tile)
+    // Visible tile range (~400x700px at zoom 14)
     const tileW = Math.ceil(400 / TILE_SIZE) + 2;
     const tileH = Math.ceil(700 / TILE_SIZE) + 2;
 
@@ -331,13 +334,13 @@ export default function MapPickerScreen({ onPickStop }: MapPickerScreenProps) {
     const maxTileY = centerTileXY.y + Math.floor(tileH / 2);
 
     for (let tx = minTileX; tx <= maxTileX; tx++) {
-      // Wrap X to handle longitude wrapping
       const wrappedX = ((tx % Math.pow(2, ZOOM)) + Math.pow(2, ZOOM)) % Math.pow(2, ZOOM);
       for (let ty = minTileY; ty <= maxTileY; ty++) {
         // Cycle subdomains for better performance
         const subdomains = ['a', 'b', 'c'] as const;
         const subdomain = subdomains[(wrappedX + ty) % 3];
-        const tileUrl = `https://${subdomain}.basemaps.cartocdn.com/rastertiles/voyager/${ZOOM}/${wrappedX}/${ty}@2x.png`;
+        const tileUrl = `https://${subdomain}.tile.openstreetmap.org/${ZOOM}/${wrappedX}/${ty}.png`;
+
         tiles.push(
           <Image
             key={`${wrappedX}-${ty}`}
@@ -362,10 +365,10 @@ export default function MapPickerScreen({ onPickStop }: MapPickerScreenProps) {
   const renderMarkers = () => {
     if (!userLocation) return null;
     const { lat, lng } = userLocation;
-    const centerTileXY = latLngToTileXY(lat, lng, ZOOM);
+    const centerTileXY = latLngToTileXYAtZoom(lat, lng, ZOOM);
 
     return nearbyStops.map((stop) => {
-      const stopTileXY = latLngToTileXY(stop.lat, stop.lng, ZOOM);
+      const stopTileXY = latLngToTileXYAtZoom(stop.lat, stop.lng, ZOOM);
       const screenX = (stopTileXY.x - centerTileXY.x) * TILE_SIZE + 256 + panOffset.x;
       const screenY = (stopTileXY.y - centerTileXY.y) * TILE_SIZE + 350 + panOffset.y;
 
@@ -375,14 +378,17 @@ export default function MapPickerScreen({ onPickStop }: MapPickerScreenProps) {
       return (
         <TouchableOpacity
           key={stop.id}
-          style={[styles.marker, { left: screenX - 16, top: screenY - 32 }]}
+          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
           onPress={() => handleStopTap(stop)}
           activeOpacity={0.7}
+          style={[styles.marker, { left: screenX - 16, top: screenY - 32 }]}
         >
           <View style={styles.markerPin}>
             <Text style={styles.markerText}>{stop.id}</Text>
           </View>
-          <Text style={styles.markerLabel}>{stop.name.length > 20 ? stop.name.slice(0, 18) + '…' : stop.name}</Text>
+          <Text style={styles.markerLabel}>
+            {stop.name.length > 20 ? stop.name.slice(0, 18) + '…' : stop.name}
+          </Text>
         </TouchableOpacity>
       );
     });
@@ -399,34 +405,15 @@ export default function MapPickerScreen({ onPickStop }: MapPickerScreenProps) {
     );
   };
 
-  // Handle search result tap — center map on stop
-  const handleSearchResultTap = async (stop: BusStop) => {
-    setShowSearchResults(false);
-    setSearchQuery('');
-    // Recalculate pan to center on this stop
-    if (!userLocation) return;
-    const centerTileXY = latLngToTileXY(userLocation.lat, userLocation.lng, ZOOM);
-    const stopTileXY = latLngToTileXY(stop.lat, stop.lng, ZOOM);
-
-    // Calculate offset needed to center the stop on screen
-    setPanOffset({
-      x: -(stopTileXY.x - centerTileXY.x) * TILE_SIZE + 256,
-      y: -(stopTileXY.y - centerTileXY.y) * TILE_SIZE + 350,
-    });
-
-    // Auto-select after a short delay
-    setTimeout(() => handleStopTap(stop), 500);
-  };
-
   return (
     <SafeAreaView style={styles.container}>
       {/* Header */}
-      <View style={styles.header}>
+      <View style={{ position: 'absolute', top: 10, left: 0, right: 0, zIndex: 10, alignItems: 'center' }}>
         <Text style={styles.headerTitle}>🗺️ בחר עצירה מהמפה</Text>
       </View>
 
       {/* Search bar */}
-      <View style={styles.searchContainer}>
+      <View style={{ position: 'absolute', top: 60, left: 16, right: 16, zIndex: 10 }}>
         <TouchableOpacity
           style={styles.searchBar}
           onPress={() => navigation.goBack()}
@@ -445,7 +432,7 @@ export default function MapPickerScreen({ onPickStop }: MapPickerScreenProps) {
               onPress={() => handleSearchResultTap(stop)}
             >
               <Text style={styles.searchResultText}>
-                {stop.name} {stop.city ? `— ${stop.city}` : ''}
+                {stop.name} {stop.city ? ` — ${stop.city}` : ''}
               </Text>
             </TouchableOpacity>
           ))}
@@ -455,19 +442,12 @@ export default function MapPickerScreen({ onPickStop }: MapPickerScreenProps) {
       {/* Map area */}
       <View
         style={styles.mapContainer}
-        onStartShouldSetResponder={() => true}
-        onResponderGrant={(e) => {
-          const { locationX, locationY } = e.nativeEvent;
-          touchStartRef.current = { x: locationX, y: locationY };
-          panStartRef.current = { ...panOffset };
-        }}
-        onResponderMove={handleTouchMove}
-        onResponderRelease={handleTouchEnd}
+        onTouchStart={handleMapTouchStart}
+        onTouchMove={handleMapTouchMove}
+        onTouchEnd={handleMapTouchEnd}
       >
         {/* Tiles */}
-        <View style={styles.tileGrid}>
-          {renderTiles()}
-        </View>
+        {renderTiles()}
 
         {/* User location */}
         {renderUserDot()}

@@ -111,7 +111,7 @@ export default function BusMap({
       tiles.push(
         <Image
           key={`${wrappedX}-${ty}`}
-          source={`https://${subdomain}.basemaps.cartocdn.com/rastertiles/voyager/${ZOOM}/${wrappedX}/${ty}@2x.png`}
+          source={`https://${subdomain}.tile.openstreetmap.org/${ZOOM}/${wrappedX}/${ty}.png`}
           style={{
             position: 'absolute',
             width: TILE_SIZE,
