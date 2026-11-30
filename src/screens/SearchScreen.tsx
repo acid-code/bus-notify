@@ -3,20 +3,49 @@ import {
   View,
   Text,
   TextInput,
-  FlatList,
   TouchableOpacity,
   StyleSheet,
   ActivityIndicator,
-  KeyboardAvoidingView,
-  Platform,
+  ScrollView,
+  SafeAreaView,
 } from 'react-native';
 import { useNavigation, useFocusEffect, useRoute } from '@react-navigation/native';
 import { searchBusStops, getLinesAtStop, type BusStop } from '../services/transitApi';
 
+// Reusable scrollable list component (replaces FlatList to avoid nested scroll issues)
+function ScrollableResults<T extends { id: string | number }>({
+  data,
+  renderItem,
+}: {
+  data: T[];
+  renderItem: (item: T, index: number) => React.ReactElement;
+}) {
+  return (
+    <ScrollView
+      style={scrollableResultsStyles.resultsScroll}
+      nestedScrollEnabled={true}
+      showsVerticalScrollIndicator={true}
+    >
+      {data.map((item, index) => renderItem(item, index))}
+    </ScrollView>
+  );
+}
+
+const scrollableResultsStyles = StyleSheet.create({
+  resultsScroll: {
+    maxHeight: 200,
+    marginTop: 8,
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#ddd',
+  },
+});
+
 export default function SearchScreen() {
   const navigation = useNavigation<any>();
   const route = useRoute<any>();
-  
+
   // Step 1: Stop search
   const [stopQuery, setStopQuery] = useState('');
   const [stopResults, setStopResults] = useState<BusStop[]>([]);
@@ -38,7 +67,7 @@ export default function SearchScreen() {
       setStopLoading(true);
       searchBusStops(query)
         .then((results) => {
-          setStopResults(results);
+          setStopResults(results.slice(0, 50));
         })
         .catch(() => setStopResults([]))
         .finally(() => setStopLoading(false));
@@ -50,7 +79,7 @@ export default function SearchScreen() {
     setSelectedStop(stop);
     setAvailableLines([]);
     setSelectedLine(null);
-    
+
     // Fetch available lines at this stop
     setLineLoading(true);
     try {
@@ -92,39 +121,45 @@ export default function SearchScreen() {
     }
   };
 
-  return (
-    <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      style={styles.container}
-    >
-      {/* Map picker button */}
-      <TouchableOpacity
-        style={styles.mapButton}
-        onPress={handleMapPick}
-      >
-        <Text style={styles.mapButtonText}>🗺️ בחר עצירה מהמפה</Text>
-      </TouchableOpacity>
+  const isReady = !!selectedStop && !!selectedLine;
 
-      {/* Step 1: Search Stop */}
-      <View style={styles.section}>
-        <Text style={styles.stepLabel}>שלב 1: חפש עצירה</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="חפש עצירה (למשל: רוטשילד/הרצל)"
-          value={stopQuery}
-          onChangeText={(text) => {
-            setStopQuery(text);
-            debouncedStopSearch(text);
-          }}
-          autoCapitalize="none"
-        />
-        {stopLoading && <ActivityIndicator style={{ marginTop: 8 }} size="small" color="#1a73e8" />}
-        
-        {stopResults.length > 0 && (
-          <FlatList
-            data={stopResults}
-            keyExtractor={(item) => item.id}
-            renderItem={({ item }) => (
+  return (
+    <SafeAreaView style={styles.safeArea}>
+      <ScrollView
+        style={styles.scrollContainer}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={true}
+        contentContainerStyle={styles.scrollContent}
+      >
+        {/* Map picker button */}
+        <TouchableOpacity
+          style={styles.mapButton}
+          onPress={handleMapPick}
+        >
+          <Text style={styles.mapButtonText}>🗺️ בחר עצירה מהמפה</Text>
+        </TouchableOpacity>
+
+        {/* Step 1: Search Stop */}
+        <View style={styles.section}>
+          <Text style={styles.stepLabel}>שלב 1: חפש עצירה</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="חפש עצירה (למשל: רוטשילד/הרצל)"
+            value={stopQuery}
+            onChangeText={(text) => {
+              setStopQuery(text);
+              debouncedStopSearch(text);
+            }}
+            autoCapitalize="none"
+          />
+          {stopLoading && (
+            <View style={styles.loadingContainer}>
+              <ActivityIndicator size="small" color="#1a73e8" />
+            </View>
+          )}
+
+          {stopResults.length > 0 && (
+            <ScrollableResults data={stopResults} renderItem={(item) => (
               <TouchableOpacity
                 style={[
                   styles.listItem,
@@ -136,23 +171,18 @@ export default function SearchScreen() {
                   {item.name} {item.city ? ` — ${item.city}` : ''}
                 </Text>
               </TouchableOpacity>
-            )}
-            style={styles.resultsList}
-          />
-        )}
-      </View>
+            )} />
+          )}
+        </View>
 
-      {/* Step 2: Choose Line */}
-      <View style={[styles.section, !selectedStop && styles.dimmed]}>
-        <Text style={styles.stepLabel}>שלב 2: בחר קו</Text>
-        
-        {lineLoading ? (
-          <ActivityIndicator size="small" color="#1a73e8" style={{ marginTop: 8 }} />
-        ) : availableLines.length > 0 ? (
-          <FlatList
-            data={availableLines}
-            keyExtractor={(item) => item.id}
-            renderItem={({ item }) => (
+        {/* Step 2: Choose Line */}
+        <View style={[styles.section, !selectedStop && styles.dimmed]}>
+          <Text style={styles.stepLabel}>שלב 2: בחר קו</Text>
+
+          {lineLoading ? (
+            <ActivityIndicator size="small" color="#1a73e8" style={{ marginTop: 8 }} />
+          ) : availableLines.length > 0 ? (
+            <ScrollableResults data={availableLines} renderItem={(item) => (
               <TouchableOpacity
                 style={[
                   styles.listItem,
@@ -164,50 +194,72 @@ export default function SearchScreen() {
                   קו {item.name} {item.operator_name ? `(${item.operator_name})` : ''}
                 </Text>
               </TouchableOpacity>
-            )}
-            style={styles.resultsList}
-          />
-        ) : selectedStop && !lineLoading ? (
-          <Text style={styles.noLines}>אין קוים זמינים לעצירה זו כרגע</Text>
-        ) : null}
-      </View>
-
-      {/* Selected summary */}
-      {(selectedStop || selectedLine) && (
-        <View style={styles.summary}>
-          {selectedStop && (
-            <Text style={styles.summaryItem}>
-              📍 עצירה: {selectedStop.name}
-            </Text>
-          )}
-          {selectedLine && (
-            <Text style={styles.summaryItem}>
-              🚌 קו: {selectedLine}
-            </Text>
-          )}
+            )} />
+          ) : selectedStop && !lineLoading ? (
+            <Text style={styles.noLines}>אין קוים זמינים לעצירה זו כרגע</Text>
+          ) : null}
         </View>
-      )}
 
-      {/* Submit button */}
-      <TouchableOpacity
-        style={[
-          styles.submitButton,
-          !(selectedStop && selectedLine) && styles.submitButtonDisabled,
-        ]}
-        onPress={handleSubmit}
-        disabled={!selectedStop || !selectedLine}
-      >
-        <Text style={styles.submitButtonText}>המשך לבחירת זמן ←</Text>
-      </TouchableOpacity>
-    </KeyboardAvoidingView>
+        {/* Selected summary */}
+        {(selectedStop || selectedLine) && (
+          <View style={styles.summary}>
+            {selectedStop && (
+              <Text style={styles.summaryItem}>
+                📍 עצירה: {selectedStop.name}
+              </Text>
+            )}
+            {selectedLine && (
+              <Text style={styles.summaryItem}>
+                🚌 קו: {selectedLine}
+              </Text>
+            )}
+          </View>
+        )}
+
+        {/* Spacer to push submit button above the bottom safe area */}
+        <View style={styles.bottomSpacer} />
+      </ScrollView>
+
+      {/* Submit button — sticky at bottom, outside scroll */}
+      <View style={styles.submitContainer}>
+        <TouchableOpacity
+          style={[
+            styles.submitButton,
+            !isReady && styles.submitButtonDisabled,
+          ]}
+          onPress={handleSubmit}
+          disabled={!isReady}
+        >
+          <Text style={styles.submitButtonText}>המשך לבחירת זמן ←</Text>
+        </TouchableOpacity>
+      </View>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
+  safeArea: {
     flex: 1,
-    padding: 16,
     backgroundColor: '#f5f5f5',
+  },
+  scrollContainer: {
+    flex: 1,
+  },
+  scrollContent: {
+    padding: 16,
+    paddingBottom: 80, // space for sticky submit button
+  },
+  mapButton: {
+    backgroundColor: '#4caf50',
+    borderRadius: 12,
+    padding: 14,
+    alignItems: 'center',
+    marginBottom: 16,
+  },
+  mapButtonText: {
+    color: '#fff',
+    fontSize: 17,
+    fontWeight: 'bold',
   },
   section: {
     marginBottom: 20,
@@ -229,13 +281,9 @@ const styles = StyleSheet.create({
     padding: 14,
     fontSize: 16,
   },
-  resultsList: {
-    maxHeight: 200,
+  loadingContainer: {
     marginTop: 8,
-    backgroundColor: '#fff',
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#ddd',
+    alignItems: 'center',
   },
   listItem: {
     padding: 14,
@@ -268,6 +316,20 @@ const styles = StyleSheet.create({
     color: '#333',
     marginVertical: 4,
   },
+  bottomSpacer: {
+    height: 20,
+  },
+  submitContainer: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    padding: 16,
+    paddingBottom: 32, // extra for safe area on iOS
+    backgroundColor: '#f5f5f5',
+    borderTopWidth: 1,
+    borderTopColor: '#e0e0e0',
+  },
   submitButton: {
     backgroundColor: '#1a73e8',
     borderRadius: 12,
@@ -276,18 +338,6 @@ const styles = StyleSheet.create({
   },
   submitButtonDisabled: {
     backgroundColor: '#90caf9',
-  },
-  mapButton: {
-    backgroundColor: '#4caf50',
-    borderRadius: 12,
-    padding: 14,
-    alignItems: 'center',
-    marginBottom: 16,
-  },
-  mapButtonText: {
-    color: '#fff',
-    fontSize: 17,
-    fontWeight: 'bold',
   },
   submitButtonText: {
     color: '#fff',

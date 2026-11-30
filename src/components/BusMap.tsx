@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { Image } from 'expo-image';
 import { getVehicleLocations, haversineDistance, type BusStop, type BusPosition } from '../services/transitApi';
 
@@ -45,6 +45,13 @@ export default function BusMap({
   onBusTap,
 }: BusMapProps) {
   const [busPositions, setBusPositions] = useState<BusPosition[]>([]);
+  const [showLoading, setShowLoading] = useState(true);
+
+  // Hide loading indicator after a brief delay (tiles load first, buses follow)
+  useEffect(() => {
+    const timer = setTimeout(() => setShowLoading(false), 1500);
+    return () => clearTimeout(timer);
+  }, []);
 
   // User location derived from props
   const effectiveUserLocation: { lat: number; lng: number } | null =
@@ -97,10 +104,14 @@ export default function BusMap({
       const screenX = dx * TILE_SIZE;
       const screenY = dy * TILE_SIZE;
 
+      // Cycle subdomains for better performance
+      const subdomains = ['a', 'b', 'c'] as const;
+      const subdomain = subdomains[(wrappedX + ty) % 3];
+
       tiles.push(
         <Image
           key={`${wrappedX}-${ty}`}
-          source={`https://tile.openstreetmap.org/${ZOOM}/${wrappedX}/${ty}.png`}
+          source={`https://${subdomain}.basemaps.cartocdn.com/rastertiles/voyager/${ZOOM}/${wrappedX}/${ty}@2x.png`}
           style={{
             position: 'absolute',
             width: TILE_SIZE,
@@ -190,6 +201,13 @@ export default function BusMap({
       <View style={styles.tileGrid}>{tiles}</View>
       {/* Markers */}
       {renderMarkers()}
+      {/* Loading overlay — brief spinner while bus positions load */}
+      {showLoading && (
+        <View style={styles.loadingOverlay}>
+          <ActivityIndicator size="small" color="#1a73e8" />
+          <Text style={styles.loadingText}>טוען מיקומי אוטובוסים...</Text>
+        </View>
+      )}
     </View>
   );
 }
@@ -282,5 +300,17 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.2,
     shadowRadius: 2,
     elevation: 2,
+  },
+  loadingOverlay: {
+    ...StyleSheet.absoluteFill,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: 'rgba(255,255,255,0.8)',
+    zIndex: 10,
+  },
+  loadingText: {
+    marginTop: 8,
+    fontSize: 12,
+    color: '#666',
   },
 });

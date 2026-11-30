@@ -334,7 +334,10 @@ export default function MapPickerScreen({ onPickStop }: MapPickerScreenProps) {
       // Wrap X to handle longitude wrapping
       const wrappedX = ((tx % Math.pow(2, ZOOM)) + Math.pow(2, ZOOM)) % Math.pow(2, ZOOM);
       for (let ty = minTileY; ty <= maxTileY; ty++) {
-        const tileUrl = `https://tile.openstreetmap.org/${ZOOM}/${wrappedX}/${ty}.png`;
+        // Cycle subdomains for better performance
+        const subdomains = ['a', 'b', 'c'] as const;
+        const subdomain = subdomains[(wrappedX + ty) % 3];
+        const tileUrl = `https://${subdomain}.basemaps.cartocdn.com/rastertiles/voyager/${ZOOM}/${wrappedX}/${ty}@2x.png`;
         tiles.push(
           <Image
             key={`${wrappedX}-${ty}`}
