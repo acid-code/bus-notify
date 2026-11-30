@@ -1,6 +1,7 @@
 /**
  * MapPickerScreen — Pick a bus stop by tapping on a map.
- * Renders OpenStreetMap tiles (no API key needed) with stop markers.
+ * Renders Esri ArcGIS tiles with stop markers.
+ * Uses High accuracy GPS and PanResponder for smooth panning.
  */
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
@@ -11,6 +12,7 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   SafeAreaView,
+  PanResponder,
 } from 'react-native';
 import * as Location from 'expo-location';
 import { Image } from 'expo-image';
@@ -34,6 +36,27 @@ function latLngToTileXYAtZoom(lat: number, lng: number, zoom: number): { x: numb
     ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n
   );
   return { x, y };
+}
+
+// Convert pixel delta to lat/lng change at given zoom level
+function pixelDeltaToLatLng(
+  pixelDx: number,
+  pixelDy: number,
+  centerLat: number,
+  centerLng: number,
+  zoom: number
+): { latDelta: number; lngDelta: number } {
+  const n = Math.pow(2, zoom);
+
+  // Longitude: linear relationship with pixels
+  const lngDelta = -(pixelDx / TILE_SIZE) * (360 / n);
+
+  // Latitude: use inverse Mercator projection
+  const mercY = Math.log(Math.tan(Math.PI / 4 + (centerLat * Math.PI) / 360));
+  const newMercY = mercY + (pixelDy / TILE_SIZE) * (2 * Math.PI) / n;
+  const latDelta = ((Math.atan(Math.sinh(newMercY)) * 180) / Math.PI) - centerLat;
+
+  return { latDelta, lngDelta };
 }
 
 // --- Styles ---
@@ -182,52 +205,44 @@ export default function MapPickerScreen() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Map pan state (offset from center in pixels)
-  const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
+  // Map center lat/lng (dynamically updated when panning)
+  const [mapCenter, setMapCenter] = useState<{ lat: number; lng: number } | null>(null);
 
   // Search state
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<BusStop[]>([]);
   const [showSearchResults, setShowSearchResults] = useState(false);
 
-  // Touch tracking for panning — direct state approach (no PanResponder to avoid hooks issues)
-  const [touchStart, setTouchStart] = useState<{ x: number; y: number } | null>(null);
-  const panOffsetStartRef = useRef({ x: 0, y: 0 });
-  const isPanningRef = useRef(false);
+  // PanResponder for map panning
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderGrant: (_evt, gestureState) => {
+        if (!mapCenter && userLocation) {
+          setMapCenter({ lat: userLocation.lat, lng: userLocation.lng });
+        }
+      },
+      onPanResponderMove: (_evt, gestureState) => {
+        if (!mapCenter || !userLocation) return;
 
-  const handleMapTouchStart = useCallback((e: any) => {
-    const { locationX, locationY } = e.nativeEvent;
-    setTouchStart({ x: locationX, y: locationY });
-    panOffsetStartRef.current = { ...panOffset };
-    isPanningRef.current = false;
-  }, [panOffset]);
+        const { latDelta, lngDelta } = pixelDeltaToLatLng(
+          gestureState.dx,
+          gestureState.dy,
+          mapCenter.lat,
+          mapCenter.lng,
+          ZOOM
+        );
 
-  const handleMapTouchMove = useCallback((e: any) => {
-    if (!touchStart) return;
-    const { locationX, locationY } = e.nativeEvent;
-    const dx = locationX - touchStart.x;
-    const dy = locationY - touchStart.y;
+        setMapCenter({
+          lat: mapCenter.lat + latDelta,
+          lng: mapCenter.lng + lngDelta,
+        });
+      },
+    })
+  ).current;
 
-    // Only start panning after moving 5px (prevents tap→pan conflicts)
-    if (!isPanningRef.current && (Math.abs(dx) > 5 || Math.abs(dy) > 5)) {
-      isPanningRef.current = true;
-    }
-
-    if (!isPanningRef.current) return;
-
-    const maxPan = 100;
-    setPanOffset({
-      x: Math.max(-maxPan, Math.min(maxPan, panOffsetStartRef.current.x + dx)),
-      y: Math.max(-maxPan, Math.min(maxPan, panOffsetStartRef.current.y + dy)),
-    });
-  }, [touchStart]);
-
-  const handleMapTouchEnd = useCallback(() => {
-    setTouchStart(null);
-    isPanningRef.current = false;
-  }, []);
-
-  // Fetch location and nearby stops
+  // Fetch location and nearby stops (HIGH accuracy for precision)
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -240,9 +255,11 @@ export default function MapPickerScreen() {
           return;
         }
 
-        const location = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+        // Use High accuracy for precise GPS positioning
+        const location = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
         if (cancelled) return;
         setUserLocation({ lat: location.coords.latitude, lng: location.coords.longitude });
+        setMapCenter({ lat: location.coords.latitude, lng: location.coords.longitude });
 
         // Fetch nearby stops
         const stops = await getNearbyStops(location.coords.latitude, location.coords.longitude, 3);
@@ -287,7 +304,6 @@ export default function MapPickerScreen() {
 
   const handleStopTap = useCallback(
     (stop: BusStop) => {
-      // Return selected stop to previous screen via params
       navigation.goBack({ stop });
     },
     [navigation]
@@ -298,31 +314,20 @@ export default function MapPickerScreen() {
     async (stop: BusStop) => {
       setShowSearchResults(false);
       setSearchQuery('');
+      setMapCenter({ lat: stop.lat, lng: stop.lng });
 
-      if (!userLocation) return;
-
-      // Calculate offset needed to center the stop on screen
-      const centerTileXY = latLngToTileXYAtZoom(userLocation.lat, userLocation.lng, ZOOM);
-      const stopTileXY = latLngToTileXYAtZoom(stop.lat, stop.lng, ZOOM);
-
-      setPanOffset({
-        x: -(stopTileXY.x - centerTileXY.x) * TILE_SIZE + 256,
-        y: -(stopTileXY.y - centerTileXY.y) * TILE_SIZE + 350,
-      });
-
-      // Auto-select after a short delay
       setTimeout(() => handleStopTap(stop), 500);
     },
-    [userLocation, handleStopTap]
+    [handleStopTap]
   );
 
-  // Calculate tile positions — use standard OSM tiles (no API key needed)
+  // Calculate tile positions based on map center
   const renderTiles = () => {
-    if (!userLocation) return null;
+    const center = mapCenter;
+    if (!center) return null;
     const tiles: React.ReactElement[] = [];
-    const { lat, lng } = userLocation;
 
-    const centerTileXY = latLngToTileXYAtZoom(lat, lng, ZOOM);
+    const centerTileXY = latLngToTileXYAtZoom(center.lat, center.lng, ZOOM);
 
     // Visible tile range (~400x700px at zoom 14)
     const tileW = Math.ceil(400 / TILE_SIZE) + 2;
@@ -346,8 +351,8 @@ export default function MapPickerScreen() {
               position: 'absolute',
               width: TILE_SIZE,
               height: TILE_SIZE,
-              left: (tx - centerTileXY.x) * TILE_SIZE + 256 + panOffset.x,
-              top: (ty - centerTileXY.y) * TILE_SIZE + 350 + panOffset.y,
+              left: (tx - centerTileXY.x) * TILE_SIZE + 256,
+              top: (ty - centerTileXY.y) * TILE_SIZE + 350,
             }}
             contentFit="cover"
             cachePolicy="memory-disk"
@@ -358,16 +363,17 @@ export default function MapPickerScreen() {
     return tiles;
   };
 
-  // Calculate marker positions
+  // Calculate marker positions based on map center
   const renderMarkers = () => {
-    if (!userLocation) return null;
-    const { lat, lng } = userLocation;
-    const centerTileXY = latLngToTileXYAtZoom(lat, lng, ZOOM);
+    const center = mapCenter;
+    if (!center) return null;
+    const cx = latLngToTileXYAtZoom(center.lat, center.lng, ZOOM).x;
+    const cy = latLngToTileXYAtZoom(center.lat, center.lng, ZOOM).y;
 
     return nearbyStops.map((stop) => {
       const stopTileXY = latLngToTileXYAtZoom(stop.lat, stop.lng, ZOOM);
-      const screenX = (stopTileXY.x - centerTileXY.x) * TILE_SIZE + 256 + panOffset.x;
-      const screenY = (stopTileXY.y - centerTileXY.y) * TILE_SIZE + 350 + panOffset.y;
+      const screenX = (stopTileXY.x - cx) * TILE_SIZE + 256;
+      const screenY = (stopTileXY.y - cy) * TILE_SIZE + 350;
 
       // Only render if within visible area
       if (screenX < -50 || screenX > 450 || screenY < -50 || screenY > 750) return null;
@@ -393,10 +399,10 @@ export default function MapPickerScreen() {
 
   // Render user location dot (always at center of map)
   const renderUserDot = () => {
-    if (!userLocation) return null;
+    if (!userLocation || !mapCenter) return null;
 
     return (
-      <View style={[styles.userDot, { left: 248 + panOffset.x, top: 342 + panOffset.y }]}>
+      <View style={[styles.userDot, { left: 248, top: 342 }]}>
         <View style={styles.userDotPulse} />
       </View>
     );
@@ -436,12 +442,10 @@ export default function MapPickerScreen() {
         </View>
       )}
 
-      {/* Map area */}
+      {/* Map area with PanResponder for panning */}
       <View
         style={styles.mapContainer}
-        onTouchStart={handleMapTouchStart}
-        onTouchMove={handleMapTouchMove}
-        onTouchEnd={handleMapTouchEnd}
+        {...panResponder.panHandlers}
       >
         {/* Tiles */}
         {renderTiles()}
