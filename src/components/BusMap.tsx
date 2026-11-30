@@ -104,14 +104,10 @@ export default function BusMap({
       const screenX = dx * TILE_SIZE;
       const screenY = dy * TILE_SIZE;
 
-      // Cycle subdomains for better performance
-      const subdomains = ['a', 'b', 'c'] as const;
-      const subdomain = subdomains[(wrappedX + ty) % 3];
-
       tiles.push(
         <Image
           key={`${wrappedX}-${ty}`}
-          source={`https://${subdomain}.tile.openstreetmap.org/${ZOOM}/${wrappedX}/${ty}.png`}
+          source={`https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${ZOOM}/${ty}/${wrappedX}`}
           style={{
             position: 'absolute',
             width: TILE_SIZE,

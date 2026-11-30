@@ -336,10 +336,7 @@ export default function MapPickerScreen() {
     for (let tx = minTileX; tx <= maxTileX; tx++) {
       const wrappedX = ((tx % Math.pow(2, ZOOM)) + Math.pow(2, ZOOM)) % Math.pow(2, ZOOM);
       for (let ty = minTileY; ty <= maxTileY; ty++) {
-        // Cycle subdomains for better performance
-        const subdomains = ['a', 'b', 'c'] as const;
-        const subdomain = subdomains[(wrappedX + ty) % 3];
-        const tileUrl = `https://${subdomain}.tile.openstreetmap.org/${ZOOM}/${wrappedX}/${ty}.png`;
+        const tileUrl = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${ZOOM}/${ty}/${wrappedX}`;
 
         tiles.push(
           <Image

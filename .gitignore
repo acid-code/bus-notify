@@ -44,3 +44,4 @@ yarn-error.*
 /android/.gradle
 /android/build
 busnotify*.apk*
+busnotify*.apk*
