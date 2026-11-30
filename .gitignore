@@ -13,6 +13,8 @@ expo-env.d.ts
 .kotlin/
 *.orig.*
 *.jks
+*.keystore
+android/app/release.keystore
 *.p8
 *.p12
 *.key
@@ -36,6 +38,8 @@ yarn-error.*
 # typescript
 *.tsbuildinfo
 
-# generated native folders
+# generated native folders (keep source, ignore build outputs)
 /ios
-/android
+/android/app/build
+/android/.gradle
+/android/build
