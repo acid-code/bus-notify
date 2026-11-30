@@ -13,8 +13,10 @@ import type { LocationObject } from 'expo-location';
 import {
   getStopArrivals,
   type BusArrival,
+  type BusStop,
 } from '../services/transitApi';
 import BusStopInfo from '../components/BusStopInfo';
+import BusMap from '../components/BusMap';
 import {
   scheduleStagedNotifications,
   cancelAllScheduled,
@@ -345,6 +347,23 @@ export default function MonitorScreen() {
         </View>
       )}
 
+      {/* Real-time bus tracking map */}
+      <View style={styles.mapSection}>
+        <Text style={styles.busCardTitle}>🗺️ מעקב בזמן אמת</Text>
+        <BusMap
+          stop={{
+            id: stopId,
+            name: stopName,
+            lat: stopLat,
+            lng: stopLng,
+          } as BusStop}
+          userLat={userLocation?.lat}
+          userLng={userLocation?.lng}
+          lineId={lineId}
+          style={{ height: 250 }}
+        />
+      </View>
+
       {/* Error state */}
       {error && (
         <TouchableOpacity style={styles.errorCard} onPress={fetchLiveData}>
@@ -598,5 +617,9 @@ const styles = StyleSheet.create({
     color: '#fff',
     fontSize: 16,
     fontWeight: 'bold',
+  },
+  mapSection: {
+    marginHorizontal: 16,
+    marginBottom: 16,
   },
 });

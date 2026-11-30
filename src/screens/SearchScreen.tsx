@@ -10,11 +10,12 @@ import {
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useFocusEffect, useRoute } from '@react-navigation/native';
 import { searchBusStops, getLinesAtStop, type BusStop } from '../services/transitApi';
 
 export default function SearchScreen() {
   const navigation = useNavigation<any>();
+  const route = useRoute<any>();
   
   // Step 1: Stop search
   const [stopQuery, setStopQuery] = useState('');
@@ -62,6 +63,22 @@ export default function SearchScreen() {
     }
   };
 
+  // Handle stop returned from MapPicker
+  useFocusEffect(
+    useCallback(() => {
+      const mapStop = route.params?.stop as BusStop | undefined;
+      if (mapStop) {
+        handleStopSelect(mapStop);
+        navigation.setParams({ stop: undefined });
+      }
+    }, [route.params, navigation])
+  );
+
+  // Navigate to map picker
+  const handleMapPick = useCallback(() => {
+    navigation.navigate('MapPicker' as never);
+  }, [navigation]);
+
   const handleSubmit = () => {
     if (selectedStop && selectedLine) {
       navigation.navigate('TimePicker', {
@@ -80,6 +97,14 @@ export default function SearchScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       style={styles.container}
     >
+      {/* Map picker button */}
+      <TouchableOpacity
+        style={styles.mapButton}
+        onPress={handleMapPick}
+      >
+        <Text style={styles.mapButtonText}>🗺️ בחר עצירה מהמפה</Text>
+      </TouchableOpacity>
+
       {/* Step 1: Search Stop */}
       <View style={styles.section}>
         <Text style={styles.stepLabel}>שלב 1: חפש עצירה</Text>
@@ -251,6 +276,18 @@ const styles = StyleSheet.create({
   },
   submitButtonDisabled: {
     backgroundColor: '#90caf9',
+  },
+  mapButton: {
+    backgroundColor: '#4caf50',
+    borderRadius: 12,
+    padding: 14,
+    alignItems: 'center',
+    marginBottom: 16,
+  },
+  mapButtonText: {
+    color: '#fff',
+    fontSize: 17,
+    fontWeight: 'bold',
   },
   submitButtonText: {
     color: '#fff',

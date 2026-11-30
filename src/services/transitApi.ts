@@ -78,6 +78,187 @@ export interface BusPosition {
   last_update?: string;
 }
 
+// --- Hasadna Stride API Constants ---
+const STRIDE_BASE = 'https://open-bus-stride-api.hasadna.org.il';
+
+/**
+ * Calculate distance between two lat/lng points in km (Haversine formula).
+ */
+export function haversineDistance(
+  lat1: number, lng1: number,
+  lat2: number, lng2: number
+): number {
+  const R = 6371;
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLng = (lng2 - lng1) * Math.PI / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+    Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+}
+
+/**
+ * Get bus stops near a given location, within maxDistance km.
+ * Uses Hasadna GTFS stops with client-side distance filtering.
+ */
+export async function getNearbyStops(
+  lat: number, lng: number, maxDistanceKm = 3
+): Promise<BusStop[]> {
+  try {
+    const url = `${STRIDE_BASE}/gtfs_stops/list?limit=500`;
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        'Accept': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (BusNotify Israel)',
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+    const data = await response.json();
+    if (!Array.isArray(data)) return [];
+
+    const stops: BusStop[] = data
+      .filter((s: any) => s.name && s.lat && s.lon && s.code)
+      .map((s: any) => ({
+        id: String(s.code),
+        stopId: s.id || 0,
+        name: s.name,
+        lat: Number(s.lat),
+        lng: Number(s.lon),
+        city: s.city || undefined,
+      }));
+
+    // Filter by distance and sort nearest first
+    return stops
+      .filter(s => haversineDistance(lat, lng, s.lat, s.lng) <= maxDistanceKm)
+      .sort((a, b) =>
+        haversineDistance(lat, lng, a.lat, a.lng) -
+        haversineDistance(lat, lng, b.lat, b.lng)
+      );
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Get real-time vehicle locations from Hasadna Stride API.
+ * Filters by line_ref if provided.
+ */
+export async function getVehicleLocations(
+  lineRef?: string | number,
+  maxResults = 200
+): Promise<BusPosition[]> {
+  try {
+    const params = new URLSearchParams({ limit: String(maxResults) });
+    if (lineRef) {
+      params.set('siri_route__line_ref', String(lineRef));
+    }
+
+    const url = `${STRIDE_BASE}/siri_vehicle_locations/list?${params.toString()}`;
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        'Accept': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (BusNotify Israel)',
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (!response.ok) {
+      console.warn(`[Stride API] HTTP ${response.status}`);
+      return [];
+    }
+
+    const data = await response.json();
+    if (!Array.isArray(data)) {
+      return [];
+    }
+
+    // Get the latest position per vehicle (by last_vehicle_location_id)
+    const latestByVehicle = new Map<number, any>();
+    for (const loc of data) {
+      const vehicleId = loc.siri_ride__last_vehicle_location_id;
+      if (!vehicleId) continue;
+      const existing = latestByVehicle.get(vehicleId);
+      if (!existing || loc.id > existing.id) {
+        latestByVehicle.set(vehicleId, loc);
+      }
+    }
+
+    return Array.from(latestByVehicle.values())
+      .map((loc: any) => ({
+        bus_id: String(loc.siri_ride__vehicle_ref || loc.id),
+        line_id: String(loc.siri_route__line_ref || ''),
+        lat: Number(loc.lat || 0),
+        lng: Number(loc.lon || 0),
+        speed: Number(loc.velocity || 0),
+        heading: Number(loc.bearing || 0),
+        last_update: loc.recorded_at_time,
+      }))
+      .filter(p => p.lat !== 0 && p.lng !== 0); // Filter out invalid positions
+  } catch (err) {
+    console.error('[Stride API] getVehicleLocations error:', err);
+    return [];
+  }
+}
+
+/**
+ * Search stops by name using Hasadna GTFS stops (client-side filtering).
+ * Falls back to MOT if Hasadna fails.
+ */
+export async function searchStopsHasadna(query: string): Promise<BusStop[]> {
+  if (!query || query.trim().length < 2) return [];
+
+  try {
+    const url = `${STRIDE_BASE}/gtfs_stops/list?limit=500`;
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        'Accept': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (BusNotify Israel)',
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+    const data = await response.json();
+    if (!Array.isArray(data)) return [];
+
+    const q = query.trim().toLowerCase();
+    return data
+      .filter((s: any) => s.name && s.lat && s.lon && s.code)
+      .map((s: any) => ({
+        id: String(s.code),
+        stopId: s.id || 0,
+        name: s.name,
+        lat: Number(s.lat),
+        lng: Number(s.lon),
+        city: s.city || undefined,
+      }))
+      .filter(s => s.name.toLowerCase().includes(q))
+      .slice(0, 50);
+  } catch {
+    // Fallback to MOT
+    return searchBusStops(query);
+  }
+}
+
+export default {
+  searchBusStops,
+  getStopArrivals,
+  getLinesAtStop,
+  haversineDistance,
+  getNearbyStops,
+  getVehicleLocations,
+  searchStopsHasadna,
+};
+
 // --- API Functions ---
 
 /**
@@ -196,8 +377,4 @@ export async function getLinesAtStop(stopCode: string): Promise<{ id: string; na
   }));
 }
 
-export default {
-  searchBusStops,
-  getStopArrivals,
-  getLinesAtStop,
-};
+

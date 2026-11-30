@@ -30,7 +30,9 @@
         "POST_NOTIFICATIONS"
       ]
     },
-    "plugins": [],
+    "plugins": [
+      "expo-image"
+    ],
     "web": {
       "favicon": "./assets/favicon.png"
     }
