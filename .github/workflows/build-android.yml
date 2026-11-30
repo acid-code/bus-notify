@@ -59,6 +59,16 @@ jobs:
       - name: Create local.properties with SDK path
         run: echo "sdk.dir=/usr/lib/android-sdk" > android/local.properties
 
+      # Bundle JavaScript for release (Hermes format)
+      - name: Export JS bundle for Android
+        run: npx expo export --platform android
+
+      # Copy Hermes bundle to Android assets
+      - name: Copy Hermes bundle to assets
+        run: |
+          mkdir -p android/app/src/main/assets
+          cp dist/_expo/static/js/android/*.hbc android/app/src/main/assets/index.android.bundle
+
       # Decode keystore from GitHub secret (base64 encoded)
       - name: Decode release keystore from secrets
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
@@ -67,11 +77,10 @@ jobs:
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > android/app/release.keystore
 
-      # Build with signing properties via Gradle -P flags
-      - name: Build signed release APK
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+      # Build release APK (unsigned or signed)
+      - name: Build release APK
         env:
-          KEYSTORE_PATH: android/app/release.keystore
+          KEYSTORE_PATH: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'android/app/release.keystore' || '' }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
@@ -83,12 +92,28 @@ jobs:
             -PRELEASE_KEY_PASSWORD=$KEY_PASSWORD \
             -PRELEASE_STORE_PASSWORD=$KEY_STORE_PASSWORD
 
-      # Build unsigned APK for PRs / when no keystore available
-      - name: Build unsigned APK (for PRs)
-        if: github.ref != 'refs/heads/main' || github.event_name != 'push'
+      # Sign APK with V2/V3 scheme using apksigner (required for Android 9+)
+      - name: Sign APK with apksigner
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        env:
+          KEYSTORE_PATH: android/app/release.keystore
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
         run: |
           cd android
-          ./gradlew :app:assembleRelease
+          /opt/android-sdk/build-tools/37.0.0/apksigner sign \
+            --ks $KEYSTORE_PATH \
+            --ks-key-alias $KEY_ALIAS \
+            --ks-pass pass:$KEY_STORE_PASSWORD \
+            --key-pass pass:$KEY_PASSWORD \
+            app/build/outputs/apk/release/app-release-unsigned.apk
+
+      - name: Verify APK signature
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          cd android
+          /opt/android-sdk/build-tools/37.0.0/apksigner verify --verbose app/build/outputs/apk/release/app-release-unsigned.apk
 
       - name: Upload APK as artifact
         uses: actions/upload-artifact@v4
