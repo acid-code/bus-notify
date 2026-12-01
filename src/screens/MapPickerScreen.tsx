@@ -295,6 +295,27 @@ export default function MapPickerScreen() {
     })
   ).current;
 
+  // Ref for debouncing stop fetches during panning
+  const stopFetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastStopFetchCenterRef = useRef<{ lat: number; lng: number } | null>(null);
+
+  // Fetch stops around a given center point (debounced for panning)
+  const fetchStopsAround = useCallback(async (lat: number, lng: number) => {
+    try {
+      // Check if we already fetched for this location (avoid redundant API calls)
+      const last = lastStopFetchCenterRef.current;
+      if (last && Math.abs(last.lat - lat) < 0.001 && Math.abs(last.lng - lng) < 0.001) {
+        return; // Already fetched for this area
+      }
+
+      const stops = await getNearbyStops(lat, lng, 5); // 5km radius
+      setNearbyStops(stops);
+      lastStopFetchCenterRef.current = { lat, lng };
+    } catch (err) {
+      console.error('[MapPicker] Error fetching stops:', err);
+    }
+  }, []);
+
   // Fetch location and nearby stops (HIGH accuracy for precision)
   const fetchLocation = useCallback(async () => {
     try {
@@ -310,9 +331,8 @@ export default function MapPickerScreen() {
       setUserLocation({ lat: location.coords.latitude, lng: location.coords.longitude });
       setMapCenter({ lat: location.coords.latitude, lng: location.coords.longitude });
 
-      // Fetch nearby stops
-      const stops = await getNearbyStops(location.coords.latitude, location.coords.longitude, 3);
-      setNearbyStops(stops);
+      // Fetch nearby stops around initial GPS
+      fetchStopsAround(location.coords.latitude, location.coords.longitude);
       return true;
     } catch (err) {
       console.error('[MapPicker] Error fetching location:', err);
@@ -320,7 +340,7 @@ export default function MapPickerScreen() {
       setLoading(false);
       return false;
     }
-  }, []);
+  }, [fetchStopsAround]);
 
   // Initial fetch
   useEffect(() => {
@@ -331,6 +351,18 @@ export default function MapPickerScreen() {
     })();
     return () => { cancelled = true; };
   }, [fetchLocation]);
+
+  // Refetch stops when map center changes significantly (debounced after panning stops)
+  useEffect(() => {
+    if (!mapCenter) return;
+    if (stopFetchTimerRef.current) clearTimeout(stopFetchTimerRef.current);
+    stopFetchTimerRef.current = setTimeout(() => {
+      fetchStopsAround(mapCenter.lat, mapCenter.lng);
+    }, 800); // Wait 800ms after panning stops before fetching
+    return () => {
+      if (stopFetchTimerRef.current) clearTimeout(stopFetchTimerRef.current);
+    };
+  }, [mapCenter?.lat, mapCenter?.lng, fetchStopsAround]);
 
   // Debounced search
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -453,12 +485,19 @@ export default function MapPickerScreen() {
     });
   };
 
-  // Render user location dot (always at center of map, with pulse animation)
+  // Render user location dot (positioned at real GPS coords on map world)
   const renderUserDot = () => {
     if (!userLocation || !mapCenter) return null;
 
+    // Calculate screen position from GPS lat/lng relative to map center
+    const cx = latLngToTileXYAtZoom(mapCenter.lat, mapCenter.lng, ZOOM).x;
+    const cy = latLngToTileXYAtZoom(mapCenter.lat, mapCenter.lng, ZOOM).y;
+    const userTileXY = latLngToTileXYAtZoom(userLocation.lat, userLocation.lng, ZOOM);
+    const screenX = (userTileXY.x - cx) * TILE_SIZE + 256;
+    const screenY = (userTileXY.y - cy) * TILE_SIZE + 350;
+
     return (
-      <View style={[styles.userDot, { left: 248, top: 342 }]}>
+      <View style={[styles.userDot, { left: screenX - 8, top: screenY - 8 }]}>
         <Animated.View
           style={[
             styles.userDotPulse,
