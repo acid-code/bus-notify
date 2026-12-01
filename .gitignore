@@ -45,3 +45,7 @@ yarn-error.*
 /android/build
 busnotify*.apk*
 busnotify*.apk*
+
+# Build artifacts
+*.apk
+*.apk.zip

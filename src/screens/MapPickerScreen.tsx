@@ -13,6 +13,7 @@ import {
   ActivityIndicator,
   SafeAreaView,
   PanResponder,
+  Animated,
 } from 'react-native';
 import * as Location from 'expo-location';
 import { Image } from 'expo-image';
@@ -38,7 +39,7 @@ function latLngToTileXYAtZoom(lat: number, lng: number, zoom: number): { x: numb
   return { x, y };
 }
 
-// Convert pixel delta to lat/lng change at given zoom level
+// Convert pixel delta to lat/lng change at given zoom level (inverse Mercator)
 function pixelDeltaToLatLng(
   pixelDx: number,
   pixelDy: number,
@@ -93,6 +94,7 @@ const styles = StyleSheet.create({
   mapContainer: {
     flex: 1,
     position: 'relative',
+    backgroundColor: '#e8e8e8',
   },
   tileGrid: {
     position: 'absolute',
@@ -161,6 +163,26 @@ const styles = StyleSheet.create({
     top: -8,
     left: -8,
   },
+  refreshButton: {
+    position: 'absolute',
+    bottom: 20,
+    right: 20,
+    zIndex: 10,
+    backgroundColor: '#1a73e8',
+    borderRadius: 24,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 4,
+    elevation: 5,
+  },
+  refreshButtonText: {
+    color: '#fff',
+    fontWeight: 'bold',
+    fontSize: 14,
+  },
   loadingOverlay: {
     ...StyleSheet.absoluteFill,
     justifyContent: 'center',
@@ -213,68 +235,102 @@ export default function MapPickerScreen() {
   const [searchResults, setSearchResults] = useState<BusStop[]>([]);
   const [showSearchResults, setShowSearchResults] = useState(false);
 
-  // PanResponder for map panning
+  // Pulse animation for user location dot
+  const pulseAnim = useRef(new Animated.Value(1)).current;
+
+  // Refs for pan responder callbacks — avoids stale closure issue
+  // (PanResponder is created once on mount; state vars would be null at that time)
+  const mapCenterRef = useRef<{ lat: number; lng: number } | null>(null);
+  const userLocationRef = useRef<{ lat: number; lng: number } | null>(null);
+
+  // Keep refs in sync with latest state
+  useEffect(() => { mapCenterRef.current = mapCenter; }, [mapCenter]);
+  useEffect(() => { userLocationRef.current = userLocation; }, [userLocation]);
+
+  // Start pulse animation
+  useEffect(() => {
+    Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, {
+          toValue: 2.5,
+          duration: 1500,
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulseAnim, {
+          toValue: 1,
+          duration: 300,
+          useNativeDriver: true,
+        }),
+      ])
+    ).start();
+  }, []);
+
+  // PanResponder — uses refs so callbacks always read current values
   const panResponder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponder: () => true,
-      onPanResponderGrant: (_evt, gestureState) => {
-        if (!mapCenter && userLocation) {
-          setMapCenter({ lat: userLocation.lat, lng: userLocation.lng });
+      onPanResponderGrant: () => {
+        if (!mapCenterRef.current && userLocationRef.current) {
+          setMapCenter(userLocationRef.current);
         }
       },
       onPanResponderMove: (_evt, gestureState) => {
-        if (!mapCenter || !userLocation) return;
+        const center = mapCenterRef.current;
+        if (!center || !userLocationRef.current) return;
 
         const { latDelta, lngDelta } = pixelDeltaToLatLng(
           gestureState.dx,
           gestureState.dy,
-          mapCenter.lat,
-          mapCenter.lng,
+          center.lat,
+          center.lng,
           ZOOM
         );
 
         setMapCenter({
-          lat: mapCenter.lat + latDelta,
-          lng: mapCenter.lng + lngDelta,
+          lat: center.lat + latDelta,
+          lng: center.lng + lngDelta,
         });
       },
     })
   ).current;
 
   // Fetch location and nearby stops (HIGH accuracy for precision)
+  const fetchLocation = useCallback(async () => {
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') {
+        setError('דרוש רשות מיקום כדי להציג מפה');
+        setLoading(false);
+        return false;
+      }
+
+      // Use High accuracy for precise GPS positioning
+      const location = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+      setUserLocation({ lat: location.coords.latitude, lng: location.coords.longitude });
+      setMapCenter({ lat: location.coords.latitude, lng: location.coords.longitude });
+
+      // Fetch nearby stops
+      const stops = await getNearbyStops(location.coords.latitude, location.coords.longitude, 3);
+      setNearbyStops(stops);
+      return true;
+    } catch (err) {
+      console.error('[MapPicker] Error fetching location:', err);
+      setError('נכשל בטעינת המיקום. נסה שוב.');
+      setLoading(false);
+      return false;
+    }
+  }, []);
+
+  // Initial fetch
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      try {
-        const { status } = await Location.requestForegroundPermissionsAsync();
-        if (cancelled) return;
-        if (status !== 'granted') {
-          setError('דרוש רשות מיקום כדי להציג מפה');
-          setLoading(false);
-          return;
-        }
-
-        // Use High accuracy for precise GPS positioning
-        const location = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-        if (cancelled) return;
-        setUserLocation({ lat: location.coords.latitude, lng: location.coords.longitude });
-        setMapCenter({ lat: location.coords.latitude, lng: location.coords.longitude });
-
-        // Fetch nearby stops
-        const stops = await getNearbyStops(location.coords.latitude, location.coords.longitude, 3);
-        if (!cancelled) {
-          setNearbyStops(stops);
-        }
-      } catch (err) {
-        console.error('[MapPicker] Error:', err);
-        setError('נכשל בטעינת המפה');
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
+      const ok = await fetchLocation();
+      if (!cancelled && ok) setLoading(false);
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [fetchLocation]);
 
   // Debounced search
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -397,13 +453,24 @@ export default function MapPickerScreen() {
     });
   };
 
-  // Render user location dot (always at center of map)
+  // Render user location dot (always at center of map, with pulse animation)
   const renderUserDot = () => {
     if (!userLocation || !mapCenter) return null;
 
     return (
       <View style={[styles.userDot, { left: 248, top: 342 }]}>
-        <View style={styles.userDotPulse} />
+        <Animated.View
+          style={[
+            styles.userDotPulse,
+            {
+              transform: [{ scale: pulseAnim }],
+              opacity: pulseAnim.interpolate({
+                inputRange: [1, 2.5],
+                outputRange: [0.6, 0],
+              }),
+            },
+          ]}
+        />
       </View>
     );
   };
@@ -450,12 +517,19 @@ export default function MapPickerScreen() {
         {/* Tiles */}
         {renderTiles()}
 
-        {/* User location */}
+        {/* User location with pulse animation */}
         {renderUserDot()}
 
         {/* Stop markers */}
         {renderMarkers()}
       </View>
+
+      {/* Refresh location button */}
+      {userLocation && !loading && (
+        <TouchableOpacity style={styles.refreshButton} onPress={() => fetchLocation()}>
+          <Text style={styles.refreshButtonText}>📍 עדכן מיקום</Text>
+        </TouchableOpacity>
+      )}
 
       {/* Loading overlay */}
       {loading && (
@@ -469,8 +543,8 @@ export default function MapPickerScreen() {
       {error && (
         <View style={styles.loadingOverlay}>
           <Text style={{ fontSize: 16, color: '#d32f2f', textAlign: 'center', paddingHorizontal: 32 }}>{error}</Text>
-          <TouchableOpacity onPress={() => navigation.goBack()} style={{ marginTop: 16 }}>
-            <Text style={{ fontSize: 16, color: '#1a73e8' }}>חזור אחורה</Text>
+          <TouchableOpacity onPress={() => fetchLocation()} style={{ marginTop: 16 }}>
+            <Text style={{ fontSize: 16, color: '#1a73e8' }}>נסה שוב</Text>
           </TouchableOpacity>
         </View>
       )}
